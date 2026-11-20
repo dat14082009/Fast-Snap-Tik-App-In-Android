@@ -1,0 +1,76 @@
+// Logic flow of Fast Snap Tik. Render: dot -Tpng -Gdpi=110 architecture-flow.dot -o architecture-flow.png
+digraph G {
+  rankdir=TB; newrank=true; compound=true; nodesep=0.45; ranksep=0.55; pad=0.3;
+  fontname="DejaVu Sans"; labelloc=t; fontsize=22;
+  label="Fast Snap Tik - logic flow\nshare or paste a link  >  extract  >  choose  >  download  >  save";
+  node [fontname="DejaVu Sans", fontsize=12, shape=box, style="rounded,filled", fillcolor="#FFFFFF", color="#37474F", margin="0.14,0.08"];
+  edge [fontname="DejaVu Sans", fontsize=10, color="#546E7A"];
+
+  // ---------- 1. entry ----------
+  subgraph cluster_entry { label="1. Entry points"; style="rounded,filled"; fillcolor="#E3F2FD"; color="#1E88E5"; fontsize=14;
+    paste  [label="User pastes a link\nin the app (Home screen)", shape=oval, fillcolor="#BBDEFB"];
+    share  [label="User shares a link\nfrom TikTok / Douyin", shape=oval, fillcolor="#BBDEFB"];
+    recv   [label="ShareReceiverActivity\nShareFlow.next(saved mode)"];
+    dlg    [label="Ask dialog: Background or Open app\nfirst share ever: answer saved as default\n'Ask again' setting: asked every time, not saved", shape=note, fillcolor="#FFF9C4"];
+    modeA  [label="Mode: Open app\nMainActivity receives the link,\npastes it and extracts at once"];
+    modeB  [label="Mode: Background\nenqueue(url, best video)"];
+    vm     [label="MainViewModel.extract()\n(button 'Remove watermark')"];
+  }
+
+  // ---------- 2. extraction ----------
+  subgraph cluster_extract { label="2. Extraction (package extractor)"; style="rounded,filled"; fillcolor="#E8F5E9"; color="#43A047"; fontsize=14;
+    route  [label="RoutingExtractor\nLinkParser finds the link in the text\nand picks the platform by domain"];
+    fb     [label="TikTok: FallbackExtractor"];
+    dy     [label="Douyin: DouyinWebViewExtractor\nhidden WebView: RENDER_DATA / _ROUTER_DATA,\n<video> source, network sniffing"];
+    ttweb  [label="1st: TikTokWebViewExtractor\nhidden WebView = real browser"];
+    tthttp [label="2nd: TikTokHttpExtractor\nOkHttp (only if the 1st is blocked,\nunreadable or asks verification)"];
+    info   [label="VideoInfo\nvideo streams + audio   or   photo list", shape=component, fillcolor="#C8E6C9"];
+    opts   [label="ExportOptions.build(info)\nvideo: 720p, 1080p, max, audio\nphotos: download all, photo N"];
+    {rank=same; fb; dy;}
+  }
+
+  // ---------- 3. failure ----------
+  fail [label="Failure handling (ExtractorException)\n- invalid link, unavailable, no media, network, blocked: error card\n- verification required: button opens VerifyActivity (visible WebView, shared cookies)\n- page unreadable: button 'open the page to see'", shape=note, fillcolor="#FFE0B2", color="#EF6C00"];
+
+  // ---------- 4. download ----------
+  subgraph cluster_dl { label="3. Download (package download)"; style="rounded,filled"; fillcolor="#F3E5F5"; color="#8E24AA"; fontsize=14;
+    pick   [label="User picks an option and taps Download\nDownloadScheduler.enqueue(url, optionId)"];
+    worker [label="DownloadWorker (foreground service)\nextracts AGAIN so the CDN link is fresh"];
+    plan   [label="Started by a background share?\nExportOptions.backgroundPlan(info)", shape=diamond, fillcolor="#FFF9C4"];
+    notif  [label="Notification 'open the app'\nseveral photos: tapping it opens the app\nwith the link already processed", shape=note, fillcolor="#FFF9C4"];
+    save   [label="MediaStoreSaver\nvideo / audio -> Download/TikTokSave\nphotos -> Pictures/TikTokSave"];
+    rec    [label="History (Room) + poster cache"];
+    done   [label="Notification: done (tap opens the file)\nor failed (with the reason)", shape=note, fillcolor="#C8E6C9"];
+  }
+
+  // ---------- edges ----------
+  paste -> vm;
+  share -> recv;
+  recv -> dlg [label="never chosen /\n'Ask again'"];
+  recv -> modeA [label="saved: Open app"];
+  recv -> modeB [label="saved: Background"];
+  dlg -> modeA; dlg -> modeB;
+  modeA -> vm;
+
+  vm -> route;
+  route -> fb [label="TikTok"];
+  route -> dy [label="Douyin"];
+  fb -> ttweb;
+  ttweb -> tthttp [style=dashed, label="fallback"];
+  ttweb -> info; tthttp -> info; dy -> info;
+  info -> opts;
+  opts -> pick;
+
+  route -> fail [style=dotted, label="invalid link"];
+  tthttp -> fail [style=dotted, label="both paths failed"];
+  dy -> fail [style=dotted, label="failed"];
+  fail -> vm [style=dashed, label="after verifying: retry", constraint=false];
+
+  pick -> worker;
+  modeB -> worker;
+  worker -> plan;
+  plan -> notif [label="several photos"];
+  plan -> save [label="video, one photo,\nor a chosen photo"];
+  notif -> vm [style=dashed, label="tap: open the app", constraint=false];
+  save -> rec -> done;
+}
